@@ -7,14 +7,6 @@ on:
         description: 'F-Droid Privileged Extension version name (e.g. 0.2.14), or "latest"'
         required: false
         default: 'latest'
-      version_code:
-        description: 'F-Droid Privileged Extension version code (e.g. 2140), or "latest"'
-        required: false
-        default: 'latest'
-      module_version_code:
-        description: 'Magisk module versionCode; "latest" uses the F-Droid version code'
-        required: false
-        default: 'latest'
       dry_run:
         description: 'Build only: do not create a release (zip is uploaded as a workflow artifact). Always on when not run from main'
         type: boolean
@@ -30,8 +22,6 @@ jobs:
       contents: write
     env:
       INPUT_VERSION_NAME: ${{ inputs.version_name }}
-      INPUT_VERSION_CODE: ${{ inputs.version_code }}
-      INPUT_MODULE_VERSION_CODE: ${{ inputs.module_version_code }}
       GH_TOKEN: ${{ github.token }}
       # Releases are only allowed from main; other refs always do a dry run
       DRY_RUN: ${{ inputs.dry_run || github.ref != 'refs/heads/main' }}
@@ -44,38 +34,25 @@ jobs:
           curl -fsSL "https://f-droid.org/api/v1/packages/${PACKAGE_NAME}" -o package.json
 
           name="${INPUT_VERSION_NAME:-latest}"
-          code="${INPUT_VERSION_CODE:-latest}"
 
-          if [ "$code" = "latest" ] && [ "$name" = "latest" ]; then
+          if [ "$name" = "latest" ]; then
             entry=$(jq -c '.packages | max_by(.versionCode)' package.json)
-          elif [ "$code" != "latest" ]; then
-            case "$code" in (*[!0-9]*|'') echo "::error::version_code must be numeric"; exit 1;; esac
-            entry=$(jq -c --argjson c "$code" '.packages[] | select(.versionCode == $c)' package.json)
           else
             entry=$(jq -c --arg n "$name" '.packages[] | select(.versionName == $n)' package.json)
           fi
 
           if [ -z "$entry" ] || [ "$entry" = "null" ]; then
-            echo "::error::No matching version found in F-Droid API (name=$name, code=$code)"
+            echo "::error::No matching version found in F-Droid API (name=$name)"
             jq -c '.packages[]' package.json
             exit 1
           fi
 
           version_code=$(jq -r '.versionCode' <<< "$entry")
           version_name=$(jq -r '.versionName' <<< "$entry")
-          if [ "$name" != "latest" ] && [ "$name" != "$version_name" ]; then
-            echo "::error::version_name $name does not match version_code $version_code ($version_name)"
-            exit 1
-          fi
-
-          module_code="${INPUT_MODULE_VERSION_CODE:-latest}"
-          [ "$module_code" = "latest" ] && module_code="$version_code"
-          case "$module_code" in (*[!0-9]*|'') echo "::error::module_version_code must be numeric"; exit 1;; esac
 
           echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
-          echo "MODULE_VERSION_CODE=$module_code" >> "$GITHUB_ENV"
-          echo "Using $version_name ($version_code), module versionCode $module_code"
+          echo "Using $version_name ($version_code)"
 
       - name: Check release does not exist
         run: |
@@ -88,9 +65,9 @@ jobs:
         run: |
           set -euo pipefail
           sed -i -E "s/^version=.*/version=${VERSION_NAME}/" module.prop
-          sed -i -E "s/^versionCode=.*/versionCode=${MODULE_VERSION_CODE}/" module.prop
+          sed -i -E "s/^versionCode=.*/versionCode=${VERSION_CODE}/" module.prop
           grep -q "^version=${VERSION_NAME}$" module.prop
-          grep -q "^versionCode=${MODULE_VERSION_CODE}$" module.prop
+          grep -q "^versionCode=${VERSION_CODE}$" module.prop
 
       - name: Download release APK
         run: |
@@ -130,7 +107,6 @@ jobs:
               echo "### Released ${VERSION_NAME}"
             fi
             echo "- F-Droid versionCode: \`${VERSION_CODE}\`"
-            echo "- Module versionCode: \`${MODULE_VERSION_CODE}\`"
             echo "- Asset: \`fdroid-priv-magisk.v${VERSION_NAME}.zip\`"
             if [ "$DRY_RUN" = "true" ]; then
               echo "- Zip available as a workflow artifact"
