@@ -16,7 +16,7 @@ on:
         required: false
         default: 'latest'
       dry_run:
-        description: 'Build only: do not create a release (zip is uploaded as a workflow artifact)'
+        description: 'Build only: do not create a release (zip is uploaded as a workflow artifact). Always on when not run from main'
         type: boolean
         default: false
 
@@ -33,6 +33,8 @@ jobs:
       INPUT_VERSION_CODE: ${{ inputs.version_code }}
       INPUT_MODULE_VERSION_CODE: ${{ inputs.module_version_code }}
       GH_TOKEN: ${{ github.token }}
+      # Releases are only allowed from main; other refs always do a dry run
+      DRY_RUN: ${{ inputs.dry_run || github.ref != 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -103,14 +105,14 @@ jobs:
           zip -r "fdroid-priv-magisk.v${VERSION_NAME}.zip" META-INF system module.prop customize.sh
 
       - name: Upload package artifact
-        if: ${{ inputs.dry_run }}
+        if: ${{ env.DRY_RUN == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: fdroid-priv-magisk.v${{ env.VERSION_NAME }}
           path: "*.zip"
 
       - name: Create release
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.DRY_RUN != 'true' }}
         run: |
           gh release create "$VERSION_NAME" "fdroid-priv-magisk.v${VERSION_NAME}.zip" \
             --repo "$GITHUB_REPOSITORY" \
@@ -122,7 +124,7 @@ jobs:
       - name: Write summary
         run: |
           {
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
               echo "### Dry run: ${VERSION_NAME} (no release created)"
             else
               echo "### Released ${VERSION_NAME}"
@@ -130,7 +132,7 @@ jobs:
             echo "- F-Droid versionCode: \`${VERSION_CODE}\`"
             echo "- Module versionCode: \`${MODULE_VERSION_CODE}\`"
             echo "- Asset: \`fdroid-priv-magisk.v${VERSION_NAME}.zip\`"
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
               echo "- Zip available as a workflow artifact"
             else
               echo "- Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${VERSION_NAME}"
