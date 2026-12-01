@@ -15,6 +15,10 @@ on:
         description: 'Magisk module versionCode; "latest" uses the F-Droid version code'
         required: false
         default: 'latest'
+      dry_run:
+        description: 'Build only: do not create a release (zip is uploaded as a workflow artifact)'
+        type: boolean
+        default: false
 
 env:
   PACKAGE_NAME: org.fdroid.fdroid.privileged
@@ -98,7 +102,15 @@ jobs:
         run: |
           zip -r "fdroid-priv-magisk.v${VERSION_NAME}.zip" META-INF system module.prop customize.sh
 
+      - name: Upload package artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdroid-priv-magisk.v${{ env.VERSION_NAME }}
+          path: "*.zip"
+
       - name: Create release
+        if: ${{ !inputs.dry_run }}
         run: |
           gh release create "$VERSION_NAME" "fdroid-priv-magisk.v${VERSION_NAME}.zip" \
             --repo "$GITHUB_REPOSITORY" \
@@ -110,9 +122,17 @@ jobs:
       - name: Write summary
         run: |
           {
-            echo "### Released ${VERSION_NAME}"
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "### Dry run: ${VERSION_NAME} (no release created)"
+            else
+              echo "### Released ${VERSION_NAME}"
+            fi
             echo "- F-Droid versionCode: \`${VERSION_CODE}\`"
             echo "- Module versionCode: \`${MODULE_VERSION_CODE}\`"
             echo "- Asset: \`fdroid-priv-magisk.v${VERSION_NAME}.zip\`"
-            echo "- Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${VERSION_NAME}"
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "- Zip available as a workflow artifact"
+            else
+              echo "- Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${VERSION_NAME}"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
