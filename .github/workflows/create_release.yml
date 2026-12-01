@@ -1,70 +1,118 @@
-# This is a basic workflow to help you get started with Actions
+name: Create release
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
     inputs:
-      fdroid_org_version:
-        description: 'Numerical release version on fdroid.org'
-        required: true
-        default: '2110'
-      semantic_version:
-        description: 'Semantic release version'
-        required: true
-        default: '0.2.11'
-      package_version_code:
-        description: 'Version code of the Magisk package'
+      version_name:
+        description: 'F-Droid Privileged Extension version name (e.g. 0.2.14), or "latest"'
         required: false
-        default: '1'
+        default: 'latest'
+      version_code:
+        description: 'F-Droid Privileged Extension version code (e.g. 2140), or "latest"'
+        required: false
+        default: 'latest'
+      module_version_code:
+        description: 'Magisk module versionCode; "latest" uses the F-Droid version code'
+        required: false
+        default: 'latest'
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+env:
+  PACKAGE_NAME: org.fdroid.fdroid.privileged
+
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+    permissions:
+      contents: write
+    env:
+      INPUT_VERSION_NAME: ${{ inputs.version_name }}
+      INPUT_VERSION_CODE: ${{ inputs.version_code }}
+      INPUT_MODULE_VERSION_CODE: ${{ inputs.module_version_code }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      # Runs a single command using the runners shell
+      - name: Resolve versions from F-Droid API
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://f-droid.org/api/v1/packages/${PACKAGE_NAME}" -o package.json
+
+          name="${INPUT_VERSION_NAME:-latest}"
+          code="${INPUT_VERSION_CODE:-latest}"
+
+          if [ "$code" = "latest" ] && [ "$name" = "latest" ]; then
+            entry=$(jq -c '.packages | max_by(.versionCode)' package.json)
+          elif [ "$code" != "latest" ]; then
+            case "$code" in (*[!0-9]*|'') echo "::error::version_code must be numeric"; exit 1;; esac
+            entry=$(jq -c --argjson c "$code" '.packages[] | select(.versionCode == $c)' package.json)
+          else
+            entry=$(jq -c --arg n "$name" '.packages[] | select(.versionName == $n)' package.json)
+          fi
+
+          if [ -z "$entry" ] || [ "$entry" = "null" ]; then
+            echo "::error::No matching version found in F-Droid API (name=$name, code=$code)"
+            jq -c '.packages[]' package.json
+            exit 1
+          fi
+
+          version_code=$(jq -r '.versionCode' <<< "$entry")
+          version_name=$(jq -r '.versionName' <<< "$entry")
+          if [ "$name" != "latest" ] && [ "$name" != "$version_name" ]; then
+            echo "::error::version_name $name does not match version_code $version_code ($version_name)"
+            exit 1
+          fi
+
+          module_code="${INPUT_MODULE_VERSION_CODE:-latest}"
+          [ "$module_code" = "latest" ] && module_code="$version_code"
+          case "$module_code" in (*[!0-9]*|'') echo "::error::module_version_code must be numeric"; exit 1;; esac
+
+          echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          echo "MODULE_VERSION_CODE=$module_code" >> "$GITHUB_ENV"
+          echo "Using $version_name ($version_code), module versionCode $module_code"
+
+      - name: Check release does not exist
+        run: |
+          if gh release view "$VERSION_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Release $VERSION_NAME already exists"
+            exit 1
+          fi
+
       - name: Update meta data
         run: |
-          SEMANTIC_VERSION=${{ github.event.inputs.semantic_version }}
-          VERSION_CODE=${{ github.event.inputs.package_version_code }}
-          FDROID_ORG_VERSION=${{ github.event.inputs.fdroid_org_version }}
-          
-          sed -i "s/VERSION_CODE/${INPUT_VERSION_CODE}/g" module.prop
-          sed -i "s/SEMANTIC_VERSION/${INPUT_SEMANTIC_VERSION}/g" module.prop
-          
-          sed -i "s/VERSION_CODE/${INPUT_VERSION_CODE}/g" update.json
-          sed -i "s/FDROID_ORG_VERSION/${INPUT_FDROID_ORG_VERSION}/g" update.json
+          set -euo pipefail
+          sed -i -E "s/^version=.*/version=${VERSION_NAME}/" module.prop
+          sed -i -E "s/^versionCode=.*/versionCode=${MODULE_VERSION_CODE}/" module.prop
+          grep -q "^version=${VERSION_NAME}$" module.prop
+          grep -q "^versionCode=${MODULE_VERSION_CODE}$" module.prop
 
-          sed -i "s/VERSION_CODE/${INPUT_VERSION_CODE}/g" changelog.md
-          sed -i "s/FDROID_ORG_VERSION/${INPUT_FDROID_ORG_VERSION}/g" changelog.md
-          
-          sed -i "s/SEMANTIC_VERSION/${INPUT_SEMANTIC_VERSION}/g" customize.sh
-          sed -i "s/FDROID_ORG_VERSION/${INPUT_FDROID_ORG_VERSION}/g" customize.sh
-          
       - name: Download release APK
-        run:
-          curl "https://f-droid.org/repo/org.fdroid.fdroid.privileged.ota_${INPUT_FDROID_ORG_VERSION}.zip" -o release.zip
-          unzip -d ./system/priv-app/F-DroidPrivilegedExtension release.zip F-DroidPrivilegedExtension.apk
-          unzip -d ./system/etc/permissions release.zip permissions_org.fdroid.fdroid.privileged.xml
-          
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://f-droid.org/repo/${PACKAGE_NAME}_${VERSION_CODE}.apk" -o release.apk
+          unzip -tq release.apk
+          mkdir -p system/priv-app/F-Droid
+          mv release.apk system/priv-app/F-Droid/F-DroidPrivilegedExtension.apk
+
       - name: Create zip package
         run: |
-          SEMANTIC_VERSION=${{ github.event.inputs.semantic_version }}
-          FDROID_ORG_VERSION=${{ github.event.inputs.fdroid_org_version }}
-          zip -r fdroid-priv-magisk.v${SEMANTIC_VERSION}.zip -r -i META-INF system changelog.md module.prop customize.sh
-      
-      - uses: ncipollo/release-action@v1
-        with:
-          artifacts: "*.zip"
-          bodyFile: "changelog.md"
-          tag: "${{ github.event.inputs.semantic_version }}"
+          zip -r "fdroid-priv-magisk.v${VERSION_NAME}.zip" META-INF system module.prop customize.sh
+
+      - name: Create release
+        run: |
+          gh release create "$VERSION_NAME" "fdroid-priv-magisk.v${VERSION_NAME}.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION_NAME" \
+            --notes "F-Droid Privileged Extension ${VERSION_NAME} (versionCode ${VERSION_CODE})" \
+            --generate-notes
+
+      - name: Write summary
+        run: |
+          {
+            echo "### Released ${VERSION_NAME}"
+            echo "- F-Droid versionCode: \`${VERSION_CODE}\`"
+            echo "- Module versionCode: \`${MODULE_VERSION_CODE}\`"
+            echo "- Asset: \`fdroid-priv-magisk.v${VERSION_NAME}.zip\`"
+            echo "- Release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${VERSION_NAME}"
+          } >> "$GITHUB_STEP_SUMMARY"
